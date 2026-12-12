@@ -191,4 +191,4 @@ Every change to retrieval, clustering or verdict logic is re-run against these s
 - Provena cannot prove a claim true. It reports what independent evidence it found.
 - Heavily rewritten copies are hard to detect; MinHash catches copying and near-copying, not paraphrase.
 - "Earliest source found" is not necessarily the true origin. Publication dates are often missing or unreliable.
-- Verdict quality is limited by what the search returns and by the model reading it.
+- Verdict quality is limited by what the search returns and by the model reading it. 
