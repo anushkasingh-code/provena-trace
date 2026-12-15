@@ -6,9 +6,11 @@ readme = "README.md"
 authors = [
     { name = "anushka", email = "anushkasingh2526@gmail.com" }
 ]
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.168.0",
+    "psycopg[binary]>=3.3.10",
+    "pydantic-settings>=2.16.4",
     "uvicorn[standard]>=0.56.0",
 ]
 
