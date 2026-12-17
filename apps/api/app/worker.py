@@ -19,6 +19,14 @@ where id = (
 )
 returning id, claim_text
 """
+BACKOFF_START_SECONDS = 1
+BACKOFF_MAX_SECONDS = 30
+JOB_ERROR_CODE = "job_processing_failed"
+JOB_ERROR_MESSAGE = "The job could not be processed."
+
+
+async def _sleep(delay: float):
+    await asyncio.sleep(delay)
 
 
 async def emit(conn, job_id, event_type, payload=None):
@@ -44,27 +52,47 @@ async def process_job(job):
         results = await search_web(claim)
         async with pool.connection() as conn:
             await emit(conn, job_id, "search_done", {"results": results})
-            await emit(conn, job_id, "complete")
+            await emit(
+                conn,
+                job_id,
+                "complete",
+                {"job_id": str(job_id), "status": "completed"},
+            )
             await conn.execute(
                 "update jobs set status = 'completed' where id = %s", (job_id,)
             )
-    except Exception as exc:
+    except Exception:
         # A bad job must not stop this worker from processing later jobs.
         logger.exception("Job %s failed", job_id)
         async with pool.connection() as conn:
-            await emit(conn, job_id, "error", {"message": str(exc)})
+            await emit(
+                conn,
+                job_id,
+                "error",
+                {"code": JOB_ERROR_CODE, "message": JOB_ERROR_MESSAGE},
+            )
             await conn.execute(
                 "update jobs set status = 'failed' where id = %s", (job_id,)
             )
 
 
 async def run_forever(poll_seconds: float = 1.0):
+    backoff_seconds = BACKOFF_START_SECONDS
     while True:
-        job = await claim_job()
-        if job is None:
-            await asyncio.sleep(poll_seconds)
-            continue
-        await process_job(job)
+        try:
+            job = await claim_job()
+            if job is None:
+                backoff_seconds = BACKOFF_START_SECONDS
+                await _sleep(poll_seconds)
+                continue
+            await process_job(job)
+            backoff_seconds = BACKOFF_START_SECONDS
+        except Exception:
+            logger.exception(
+                "Worker iteration failed; retrying in %s seconds", backoff_seconds
+            )
+            await _sleep(backoff_seconds)
+            backoff_seconds = min(backoff_seconds * 2, BACKOFF_MAX_SECONDS)
 
 
 async def main():
