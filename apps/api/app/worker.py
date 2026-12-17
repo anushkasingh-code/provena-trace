@@ -1,9 +1,12 @@
 import asyncio
+import logging
 
 from psycopg.types.json import Jsonb
 
 from app.db import pool
 from app.search import search_web
+
+logger = logging.getLogger(__name__)
 
 CLAIM_SQL = """
 update jobs set status = 'running'
@@ -41,10 +44,13 @@ async def process_job(job):
         results = await search_web(claim)
         async with pool.connection() as conn:
             await emit(conn, job_id, "search_done", {"results": results})
+            await emit(conn, job_id, "complete")
             await conn.execute(
                 "update jobs set status = 'completed' where id = %s", (job_id,)
             )
     except Exception as exc:
+        # A bad job must not stop this worker from processing later jobs.
+        logger.exception("Job %s failed", job_id)
         async with pool.connection() as conn:
             await emit(conn, job_id, "error", {"message": str(exc)})
             await conn.execute(

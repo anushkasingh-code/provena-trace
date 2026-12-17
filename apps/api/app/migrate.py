@@ -20,7 +20,9 @@ async def migrate() -> None:
         cur = await conn.execute("select version from schema_migrations")
         applied = {row[0] for row in await cur.fetchall()}
 
-        pending = [p for p in sorted(MIGRATIONS_DIR.glob("*.sql")) if p.name not in applied]
+        pending = [
+            p for p in sorted(MIGRATIONS_DIR.glob("*.sql")) if p.name not in applied
+        ]
         if not pending:
             print("nothing to apply")
             return
