@@ -1,16 +1,12 @@
-import asyncio
-
-import psycopg
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 from app.config import settings
 
-
-async def check_connection() -> int:
-    async with await psycopg.AsyncConnection.connect(settings.database_url) as conn:
-        cur = await conn.execute("select 1")
-        row = await cur.fetchone()
-        return row[0]
-
-
-if __name__ == "__main__":
-    print(asyncio.run(check_connection(), loop_factory=asyncio.SelectorEventLoop))
+pool = AsyncConnectionPool(
+    settings.database_url,
+    min_size=1,
+    max_size=5,
+    open=False,
+    kwargs={"row_factory": dict_row, "prepare_threshold": None},
+)
