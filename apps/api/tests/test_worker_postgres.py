@@ -5,11 +5,13 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from fastapi import HTTPException
 from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from app import worker
+from app import main, worker
+from app.schemas import JobCreate
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 if os.environ.get("CI") and not TEST_DATABASE_URL:
@@ -82,6 +84,10 @@ async def read_event(pool, job_id):
 
 def install_pool(monkeypatch, postgres_pool):
     monkeypatch.setattr(worker, "pool", postgres_pool)
+
+
+def install_api_pool(monkeypatch, postgres_pool):
+    monkeypatch.setattr(main, "pool", postgres_pool)
 
 
 def run_with_pool(pool, awaitable):
@@ -260,3 +266,32 @@ def test_locked_job_is_skipped_until_lock_is_released(postgres_pool, monkeypatch
     assert claimed_after_release is not None
     assert stored["status"] == "running"
     assert stored["attempts"] == 1
+
+
+def test_concurrent_job_admission_cannot_exceed_queue_limit(postgres_pool, monkeypatch):
+    install_api_pool(monkeypatch, postgres_pool)
+
+    async def scenario():
+        for _ in range(main.MAX_QUEUED_JOBS - 1):
+            await insert_job(postgres_pool)
+
+        results = await asyncio.gather(
+            main.create_job(JobCreate(claim_text="First valid factual claim")),
+            main.create_job(JobCreate(claim_text="Second valid factual claim")),
+            return_exceptions=True,
+        )
+        async with postgres_pool.connection() as conn:
+            cur = await conn.execute(
+                "select count(*) as queued_count from jobs where status = 'queued'"
+            )
+            queued_count = (await cur.fetchone())["queued_count"]
+        return results, queued_count
+
+    results, queued_count = run_with_pool(postgres_pool, scenario())
+    accepted = [result for result in results if not isinstance(result, Exception)]
+    rejected = [result for result in results if isinstance(result, HTTPException)]
+
+    assert len(accepted) == 1
+    assert len(rejected) == 1
+    assert rejected[0].status_code == 429
+    assert queued_count == main.MAX_QUEUED_JOBS

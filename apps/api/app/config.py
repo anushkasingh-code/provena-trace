@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     tavily_api_key: str
 
     database_url: str
+    run_worker_in_api: bool = True
 
 
 settings = Settings()

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 from contextlib import asynccontextmanager
 from uuid import UUID
@@ -7,17 +8,56 @@ from uuid import UUID
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 
+from app import worker
+from app.config import settings
 from app.db import pool
 from app.schemas import JobCreate, JobOut
 
 JOB_COLUMNS = "id, claim_text, status, verdict, verdict_rule, created_at"
+MAX_QUEUED_JOBS = 20
+QUEUE_ADMISSION_LOCK_KEY = 732541
+logger = logging.getLogger(__name__)
+
+
+def _log_worker_task_exit(task: asyncio.Task, shutting_down: bool):
+    if task.cancelled():
+        if not shutting_down:
+            logger.error("API worker task was cancelled unexpectedly")
+        return
+
+    error = task.exception()
+    if error is not None:
+        logger.error(
+            "API worker task failed unexpectedly",
+            exc_info=(type(error), error, error.__traceback__),
+        )
+    else:
+        logger.error("API worker task exited unexpectedly")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await pool.open()
-    yield
-    await pool.close()
+    worker_task = None
+    shutting_down = False
+    if settings.run_worker_in_api:
+        worker_task = asyncio.create_task(worker.run_forever(), name="provena-worker")
+        worker_task.add_done_callback(
+            lambda task: _log_worker_task_exit(task, shutting_down)
+        )
+    try:
+        yield
+    finally:
+        try:
+            if worker_task is not None:
+                shutting_down = True
+                worker_task.cancel()
+                try:
+                    await worker_task
+                except asyncio.CancelledError:
+                    pass
+        finally:
+            await pool.close()
 
 
 app = FastAPI(title="Provena API", lifespan=lifespan)
@@ -38,6 +78,16 @@ async def health():
 @app.post("/jobs", response_model=JobOut, status_code=201)
 async def create_job(body: JobCreate):
     async with pool.connection() as conn:
+        cur = await conn.execute(
+            "select pg_advisory_xact_lock(%s)", (QUEUE_ADMISSION_LOCK_KEY,)
+        )
+        await cur.fetchone()
+        cur = await conn.execute(
+            "select count(*) as queued_count from jobs where status = 'queued'"
+        )
+        queued = await cur.fetchone()
+        if queued["queued_count"] >= MAX_QUEUED_JOBS:
+            raise HTTPException(status_code=429, detail="job queue is full")
         cur = await conn.execute(
             f"insert into jobs (claim_text) values (%s) returning {JOB_COLUMNS}",
             (body.claim_text.strip(),),
