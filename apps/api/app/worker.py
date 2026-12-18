@@ -14,7 +14,8 @@ with candidate as (
     where status = 'queued'
        or (
             status = 'running'
-            and started_at < now() - (%s * interval '1 second')
+            and coalesce(started_at, created_at)
+                < now() - (%s * interval '1 second')
             and attempts < %s
        )
     order by created_at
@@ -29,7 +30,8 @@ returning id, claim_text
 EXHAUSTED_JOBS_SQL = """
 select id from jobs
 where status = 'running'
-  and started_at < now() - (%s * interval '1 second')
+  and coalesce(started_at, created_at)
+      < now() - (%s * interval '1 second')
   and attempts >= %s
 for update skip locked
 """
@@ -39,6 +41,7 @@ BACKOFF_START_SECONDS = 1
 BACKOFF_MAX_SECONDS = 30
 JOB_ERROR_CODE = "job_processing_failed"
 JOB_ERROR_MESSAGE = "The job could not be processed."
+JOB_ATTEMPTS_EXCEEDED_CODE = "job_attempts_exceeded"
 JOB_ATTEMPTS_EXCEEDED_MESSAGE = "The job exceeded the maximum number of attempts."
 
 
@@ -70,7 +73,7 @@ async def claim_job():
                 job_id,
                 "error",
                 {
-                    "code": "job_attempts_exceeded",
+                    "code": JOB_ATTEMPTS_EXCEEDED_CODE,
                     "message": JOB_ATTEMPTS_EXCEEDED_MESSAGE,
                 },
             )

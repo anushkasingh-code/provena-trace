@@ -9,7 +9,8 @@ from app import worker
 class FakeConnection:
     def __init__(self, fake_pool):
         self.fake_pool = fake_pool
-        self.executions = []
+        self.events = []
+        self.status_updates = []
         self.committed = False
         self.rolled_back = False
 
@@ -20,7 +21,8 @@ class FakeConnection:
         self.committed = exc_type is None
         self.rolled_back = exc_type is not None
         if self.committed:
-            self.fake_pool.committed_executions.extend(self.executions)
+            self.fake_pool.committed_events.extend(self.events)
+            self.fake_pool.committed_status_updates.extend(self.status_updates)
 
     async def execute(self, query, params):
         if (
@@ -29,13 +31,21 @@ class FakeConnection:
             and params[1] == "complete"
         ):
             raise RuntimeError("completion insert failed")
-        self.executions.append((query, params))
+        if "insert into events" in query:
+            self.events.append(
+                {"job_id": params[0], "type": params[1], "payload": params[2].obj}
+            )
+        elif "update jobs" in query:
+            self.status_updates.append(
+                "completed" if "'completed'" in query else "failed"
+            )
 
 
 class FakePool:
     def __init__(self):
         self.connections = []
-        self.committed_executions = []
+        self.committed_events = []
+        self.committed_status_updates = []
         self.fail_complete_insert = False
 
     def connection(self):
@@ -59,12 +69,15 @@ def test_success_event_and_status_share_one_transaction(monkeypatch):
     connection = fake_pool.connections[0]
     assert connection.committed
     assert not connection.rolled_back
-    inserts = [
-        item for item in connection.executions if "insert into events" in item[0]
+    assert [event["type"] for event in connection.events] == [
+        "search_done",
+        "complete",
     ]
-    assert [params[1] for _, params in inserts] == ["search_done", "complete"]
-    assert inserts[1][1][2].obj == {"job_id": str(job_id), "status": "completed"}
-    assert "update jobs set status = 'completed'" in connection.executions[-1][0]
+    assert connection.events[1]["payload"] == {
+        "job_id": str(job_id),
+        "status": "completed",
+    }
+    assert connection.status_updates == ["completed"]
 
 
 def test_error_event_and_status_share_one_transaction_and_traceback_is_logged(
@@ -86,16 +99,18 @@ def test_error_event_and_status_share_one_transaction_and_traceback_is_logged(
     connection = fake_pool.connections[0]
     assert connection.committed
     assert not connection.rolled_back
-    assert len(connection.executions) == 2
-    insert_query, insert_params = connection.executions[0]
-    assert "insert into events" in insert_query
-    assert insert_params[1] == "error"
-    assert insert_params[2].obj == {
-        "code": worker.JOB_ERROR_CODE,
-        "message": worker.JOB_ERROR_MESSAGE,
-    }
-    assert "search failed" not in str(insert_params[2].obj)
-    assert "update jobs set status = 'failed'" in connection.executions[1][0]
+    assert connection.events == [
+        {
+            "job_id": job_id,
+            "type": "error",
+            "payload": {
+                "code": worker.JOB_ERROR_CODE,
+                "message": worker.JOB_ERROR_MESSAGE,
+            },
+        }
+    ]
+    assert "search failed" not in str(connection.events[0]["payload"])
+    assert connection.status_updates == ["failed"]
     error_record = next(record for record in caplog.records if "Job" in record.message)
     assert error_record.exc_info is not None
     assert error_record.exc_info[0] is RuntimeError
@@ -118,22 +133,12 @@ def test_failure_during_success_transaction_rolls_back_complete_then_records_err
 
     assert len(fake_pool.connections) == 2
     assert fake_pool.connections[0].rolled_back
-    committed_events = [
-        params
-        for query, params in fake_pool.committed_executions
-        if "insert into events" in query
-    ]
-    assert [params[1] for params in committed_events] == ["error"]
-    assert committed_events[0][2].obj == {
+    assert [event["type"] for event in fake_pool.committed_events] == ["error"]
+    assert fake_pool.committed_events[0]["payload"] == {
         "code": worker.JOB_ERROR_CODE,
         "message": worker.JOB_ERROR_MESSAGE,
     }
-    status_updates = [
-        query
-        for query, _ in fake_pool.committed_executions
-        if "update jobs set status" in query
-    ]
-    assert status_updates == ["update jobs set status = 'failed' where id = %s"]
+    assert fake_pool.committed_status_updates == ["failed"]
     assert any(record.exc_info for record in caplog.records)
 
 
