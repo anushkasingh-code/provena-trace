@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Provena · Claim check</title>
+    <style>
+      :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #17212b; background: #f4f6f8; }
+      body { margin: 0; }
+      main { width: min(760px, calc(100% - 2rem)); margin: 3rem auto; }
+      h1 { margin-bottom: .25rem; }
+      p { color: #465565; }
+      form, section { padding: 1.25rem; background: white; border: 1px solid #dce2e8; border-radius: .75rem; }
+      label { display: block; font-weight: 650; margin-bottom: .5rem; }
+      textarea { box-sizing: border-box; width: 100%; min-height: 7rem; padding: .75rem; border: 1px solid #aebbc8; border-radius: .4rem; font: inherit; }
+      button { margin-top: .75rem; padding: .65rem 1rem; color: white; background: #165d8f; border: 0; border-radius: .4rem; font: inherit; cursor: pointer; }
+      button:disabled { opacity: .6; cursor: wait; }
+      #status { min-height: 1.5rem; }
+      ol { list-style: none; padding: 0; display: grid; gap: .75rem; }
+      li { padding: .9rem; border: 1px solid #dce2e8; border-radius: .5rem; overflow-wrap: anywhere; }
+      pre { margin-bottom: 0; white-space: pre-wrap; font: .9rem/1.5 ui-monospace, monospace; }
+      @media (max-width: 520px) { main { margin: 1.25rem auto; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Provena</h1>
+      <p>Check a factual claim using independent origins, not repeated links.</p>
+      <form id="claim-form">
+        <label for="claim">Factual claim</label>
+        <textarea id="claim" name="claim_text" minlength="5" maxlength="500" required placeholder="For example: The city opened a new public library in 2024."></textarea>
+        <button id="submit" type="submit">Check claim</button>
+      </form>
+      <p id="status" role="status" aria-live="polite"></p>
+      <section aria-labelledby="events-heading">
+        <h2 id="events-heading">Progress</h2>
+        <ol id="events"></ol>
+      </section>
+    </main>
+    <script>
+      const form = document.querySelector("#claim-form");
+      const claimField = document.querySelector("#claim");
+      const submitButton = document.querySelector("#submit");
+      const status = document.querySelector("#status");
+      const eventList = document.querySelector("#events");
+      let source;
+
+      function appendEvent(type, data) {
+        const item = document.createElement("li");
+        const heading = document.createElement("strong");
+        const payload = document.createElement("pre");
+        heading.textContent = type;
+        payload.textContent = data;
+        item.append(heading, payload);
+        eventList.append(item);
+      }
+
+      form.addEventListener("submit", async (submission) => {
+        submission.preventDefault();
+        if (source) source.close();
+        eventList.replaceChildren();
+        submitButton.disabled = true;
+        status.textContent = "Submitting claim…";
+
+        try {
+          const response = await fetch("/jobs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ claim_text: claimField.value })
+          });
+          const result = await response.json();
+          if (!response.ok) {
+            const detail = result.detail;
+            const message = typeof detail === "string" ? detail : "The claim could not be submitted.";
+            throw new Error(message);
+          }
+
+          const jobId = result.id || result.job_id;
+          status.textContent = "Job " + jobId + " is running…";
+          source = new EventSource("/jobs/" + encodeURIComponent(jobId) + "/events");
+          source.onopen = () => {
+            status.textContent = "Connected. Waiting for evidence…";
+          };
+
+          const eventTypes = [
+            "triage_done", "search_done", "page_fetched", "clusters_formed",
+            "stance_done", "verdict", "complete"
+          ];
+          for (const eventType of eventTypes) {
+            source.addEventListener(eventType, (event) => {
+              appendEvent(event.type, event.data);
+              if (event.type === "complete") {
+                source.close();
+                submitButton.disabled = false;
+                status.textContent = "Claim check complete.";
+              }
+            });
+          }
+
+          source.addEventListener("error", (event) => {
+            if ("data" in event) {
+              appendEvent("error", event.data);
+              source.close();
+              submitButton.disabled = false;
+              status.textContent = "Claim check failed.";
+            } else {
+              status.textContent = "Connection problem. The browser will retry automatically.";
+            }
+          });
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : "The claim could not be submitted.";
+          submitButton.disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>

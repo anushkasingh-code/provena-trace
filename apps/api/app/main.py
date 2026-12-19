@@ -3,10 +3,11 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import UUID
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 
 from app import worker
 from app.config import settings
@@ -17,6 +18,7 @@ JOB_COLUMNS = "id, claim_text, status, verdict, verdict_rule, created_at"
 MAX_QUEUED_JOBS = 20
 QUEUE_ADMISSION_LOCK_KEY = 732541
 logger = logging.getLogger(__name__)
+INDEX_HTML = Path(__file__).parent / "static" / "index.html"
 
 
 def _log_worker_task_exit(task: asyncio.Task, shutting_down: bool):
@@ -37,6 +39,10 @@ def _log_worker_task_exit(task: asyncio.Task, shutting_down: bool):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     await pool.open()
     worker_task = None
     shutting_down = False
@@ -73,6 +79,11 @@ async def _sleep(delay: float):
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+async def home():
+    return HTMLResponse(INDEX_HTML.read_text(encoding="utf-8"))
 
 
 @app.post("/jobs", response_model=JobOut, status_code=201)
